@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Medical Reel Studio</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0d1b24;color:#eef;margin:0 auto;padding:14px;max-width:520px}
+input,select,textarea,button{width:100%;box-sizing:border-box;margin:5px 0;padding:12px;border-radius:10px;border:1px solid #345;background:#142733;color:#eef;font-size:16px}
+button{background:#14b8a6;color:#012;font-weight:700;border:0}
+button:disabled{opacity:.5}
+.card{border:1px solid #345;border-radius:12px;padding:10px;margin:10px 0}
+canvas,video{width:100%;border-radius:12px;margin-top:10px}
+#msg{position:sticky;bottom:0;background:#000c;padding:10px;border-radius:10px}
+a{color:#5eead4}
+label input[type=checkbox]{width:auto}
+</style>
+</head>
+<body>
+<h2>🩺 Medical Reel Studio</h2>
+<input id="key" type="password" placeholder="Gemini API key (saved on this phone only)">
+<input id="topic" placeholder="Topic, e.g. Paracetamol">
+<select id="lang"><option>Roman Urdu</option><option>English</option></select>
+<button id="bScript">1. Write script + storyboard</button>
+<div id="scenes"></div>
+<button id="bVoice" disabled>2. Make voiceovers</button>
+<label><input type="checkbox" id="ok"> I checked every medical fact with a trusted source</label>
+<button id="bVideo" disabled>3. Create video</button>
+<canvas id="cv" width="720" height="1280"></canvas>
+<div id="out"></div>
+<div id="msg">Ready.</div>
+<script>
+const $=id=>document.getElementById(id);
+const say=t=>$('msg').textContent=t;
+let scenes=[],ac;
+try{$('key').value=localStorage.getItem('gk')||''}catch(e){}
+
+async function gemini(model,body){
+  const key=$('key').value.trim();
+  if(!key)throw new Error('Enter your API key first.');
+  try{localStorage.setItem('gk',key)}catch(e){}
+  const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',
+    {method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)});
+  const j=await r.json();
+  if(!r.ok)throw new Error(r.status+': '+(j.error?.message||'API error'));
+  return j.candidates[0].content.parts[0];
+}
+function run(btn,fn){
+  btn.onclick=async()=>{btn.disabled=true;try{await fn()}catch(e){say('⚠️ '+e.message)}btn.disabled=false};
+}
+
+run($('bScript'),async()=>{
+  const topic=$('topic').value.trim();
+  if(!topic)throw new Error('Type a topic.');
+  say('Writing script…');
+  const p=`Write a 30-40 second patient-education Reel about "${topic}". Exactly 5 scenes. Accurate general information only: no doses, no diagnosis, no cure claims. Last scene says to ask a doctor or pharmacist.
+Return a JSON array of objects with keys:
+"sub": on-screen subtitle in ${$('lang').value} (max 18 words),
+"voice": the same sentence for the narrator (${$('lang').value==='English'?'English':'written in Urdu script'}),
+"visual": short English video-generation prompt, vertical 9:16, no text in image.`;
+  const part=await gemini('gemini-3.8-flash',{contents:[{parts:[{text:p}]}],generationConfig:{responseMimeType:'application/json'}});
+  scenes=JSON.parse(part.text);
+  $('ok').checked=false;
+  draw();
+  $('bVoice').disabled=false;$('bVideo').disabled=true;
+  say('Check and edit the scenes. Add a photo or clip to each (optional).');
+});
+
+function draw(){
+  $('scenes').innerHTML='';
+  scenes.forEach((s,i)=>{
+    const d=document.createElement('div');d.className='card';
+    d.innerHTML=`<b>Scene ${i+1}</b><br>Subtitle<textarea rows="2"></textarea>Voice<textarea rows="2"></textarea>Clip prompt<textarea rows="2"></textarea>Your photo/video<input type="file" accept="image/*,video/*">`;
+    const [a,b,c]=d.querySelectorAll('textarea');
+    a.value=s.sub;b.value=s.voice;c.value=s.visual;
+    a.oninput=()=>s.sub=a.value;
+    b.oninput=()=>{s.voice=b.value;s.audio=null;$('bVideo').disabled=true};
+    c.oninput=()=>s.visual=c.value;
+    d.querySelector('input').onchange=e=>{
+      const f=e.target.files[0];if(!f)return;
+      const video=f.type.startsWith('video');
+      const m=document.createElement(video?'video':'img');
+      if(video){m.muted=true;m.loop=true;m.playsInline=true;m.preload='auto'}
+      m.src=URL.createObjectURL(f);s.media=m;
+    };
+    $('scenes').appendChild(d);
+  });
+}
+
+run($('bVoice'),async()=>{
+  ac=ac||new AudioContext();
+  for(let i=0;i<scenes.length;i++){
+    const s=scenes[i];if(s.audio)continue;
+    say('Voice '+(i+1)+' of '+scenes.length+'…');
+    const part=await gemini('gemini-3.8-flash-tts',{
+      contents:[{role:'user',parts:[{text:s.voice}]}],
+      generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{voice:'Kore'}}}});
+    const bytes=Uint8Array.from(atob(part.inlineData.data),c=>c.charCodeAt(0));
+    s.audio=await ac.decodeAudioData(bytes.buffer);
+  }
+  $('bVideo').disabled=false;
+  say('Voices ready. Tick the fact-check box, then create the video.');
+});
+
+const cv=$('cv'),g=cv.getContext('2d');
+function lines(text,max){
+  const out=[];let l='';
+  for(const w of text.split(/\s+/)){
+    if(l&&g.measureText(l+' '+w).width>max){out.push(l);l=w}else l=l?l+' '+w:w;
+  }
+  out.push(l);return out;
+}
+function frame(s,t,dur){
+  const grad=g.createLinearGradient(0,0,0,1280);
+  grad.addColorStop(0,'#0f766e');grad.addColorStop(1,'#0d1b24');
+  g.fillStyle=grad;g.fillRect(0,0,720,1280);
+  const m=s.media,w=m&&(m.videoWidth||m.naturalWidth),h=m&&(m.videoHeight||m.naturalHeight);
+  if(w){
+    const k=Math.max(720/w,1280/h)*(1+0.08*t/dur);
+    g.drawImage(m,(720-w*k)/2,(1280-h*k)/2,w*k,h*k);
+  }else{
+    g.textAlign='center';g.font='160px sans-serif';g.fillText('🩺',360,500);
+  }
+  // Subtitle chunks, timed by text length
+  const words=s.sub.split(/\s+/),chunks=[];
+  for(let i=0;i<words.length;i+=5)chunks.push(words.slice(i,i+5).join(' '));
+  const total=chunks.join('').length;let acc=0,cur=chunks[chunks.length-1];
+  for(const c of chunks){acc+=c.length;if(t/dur<acc/total){cur=c;break}}
+  g.font='bold 48px sans-serif';g.textAlign='center';
+  const ls=lines(cur,620);
+  g.fillStyle='#000a';g.fillRect(30,900,660,ls.length*62+40);
+  g.fillStyle='#fff';ls.forEach((l,i)=>g.fillText(l,360,965+i*62));
+  g.font='24px sans-serif';g.fillText('Education only • AI voice',360,1230);
+}
+
+run($('bVideo'),async()=>{
+  if(!$('ok').checked)throw new Error('Check the facts and tick the box first.');
+  if(scenes.some(s=>!s.audio))throw new Error('Make voiceovers again.');
+  await ac.resume();
+  const type=['video/mp4;codecs=avc1.42E01F,mp4a.40.2','video/mp4','video/webm'].find(x=>MediaRecorder.isTypeSupported(x));
+  const dest=ac.createMediaStreamDestination();
+  const stream=new MediaStream([...cv.captureStream(30).getVideoTracks(),...dest.stream.getAudioTracks()]);
+  const rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:4000000});
+  const data=[];rec.ondataavailable=e=>data.push(e.data);
+  const done=new Promise(r=>rec.onstop=r);
+  let lock;try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+  cv.scrollIntoView();say('Recording… keep this screen open.');
+  frame(scenes[0],0,1);rec.start();
+  for(const s of scenes){
+    if(s.media?.play){s.media.currentTime=0;await s.media.play()}
+    const src=ac.createBufferSource();src.buffer=s.audio;src.connect(dest);src.connect(ac.destination);
+    const start=ac.currentTime,dur=s.audio.duration+0.3;src.start();
+    await new Promise(res=>{(function tick(){
+      const t=ac.currentTime-start;
+      if(t>=dur)return res();
+      frame(s,t,dur);requestAnimationFrame(tick);
+    })()});
+    s.media?.pause?.();
+  }
+  rec.stop();await done;lock?.release();
+  const ext=type.includes('mp4')?'mp4':'webm';
+  const url=URL.createObjectURL(new Blob(data,{type:type.split(';')[0]}));
+  $('out').innerHTML=`<video controls playsinline src="${url}"></video><a href="${url}" download="medical-reel.${ext}">⬇️ Download ${ext.toUpperCase()}</a>`;
+  say(ext==='mp4'?'Done! Download your video.':'Done, but this browser made WebM. Update Chrome to get MP4.');
+});
+</script>
+</body>
+</html>
